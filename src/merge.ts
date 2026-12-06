@@ -1,4 +1,4 @@
-import { addItemsToPlaylist, createPlaylist, getPlaylistItemUris } from "./spotify.ts";
+import type { MusicService } from "./services/types.ts";
 
 export interface MergeRequest {
   name: string;
@@ -7,43 +7,43 @@ export interface MergeRequest {
   public?: boolean;
 }
 
-export async function mergePlaylists(req: MergeRequest) {
+export async function mergePlaylists(service: MusicService, req: MergeRequest) {
   const sourceIds = [...new Set(req.playlistIds)];
 
   // Read every source first, so nothing is created if one of them fails (e.g. 403).
   const seen = new Set<string>();
-  const uniqueUris: string[] = [];
+  const uniqueKeys: string[] = [];
   const sources: { id: string; itemCount: number }[] = [];
   let totalItems = 0;
-  let skippedLocal = 0;
+  let itemsSkipped = 0;
 
   for (const id of sourceIds) {
-    const result = await getPlaylistItemUris(id);
-    sources.push({ id, itemCount: result.uris.length });
-    totalItems += result.uris.length;
-    skippedLocal += result.skippedLocal;
+    const result = await service.getPlaylistItems(id);
+    sources.push({ id, itemCount: result.keys.length });
+    totalItems += result.keys.length;
+    itemsSkipped += result.skipped;
 
-    for (const uri of result.uris) {
-      if (!seen.has(uri)) {
-        seen.add(uri);
-        uniqueUris.push(uri); // keeps first-seen order
+    for (const key of result.keys) {
+      if (!seen.has(key)) {
+        seen.add(key);
+        uniqueKeys.push(key); // keeps first-seen order
       }
     }
   }
 
-  const playlist = await createPlaylist({
+  const playlist = await service.createPlaylist({
     name: req.name,
     description: req.description ?? `Merged from ${sourceIds.length} playlists`,
     public: req.public ?? false,
   });
-  await addItemsToPlaylist(playlist.id, uniqueUris);
+  await service.addItems(playlist.id, uniqueKeys);
 
   return {
-    playlist: { id: playlist.id, name: playlist.name, url: playlist.external_urls.spotify },
+    playlist,
     sources,
     totalItems,
-    added: uniqueUris.length,
-    duplicatesSkipped: totalItems - uniqueUris.length,
-    localFilesSkipped: skippedLocal,
+    added: uniqueKeys.length,
+    duplicatesSkipped: totalItems - uniqueKeys.length,
+    itemsSkipped,
   };
 }

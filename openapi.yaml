@@ -1,12 +1,15 @@
 openapi: 3.1.0
 info:
-  title: Spotify Merge API
+  title: Playlist Merge API
   version: 1.0.0
   description: |
-    Local API for listing and merging your Spotify playlists.
+    Local API for listing and merging your Spotify or TIDAL playlists.
 
-    Log in first by opening `/login` in a browser. The server keeps the
-    Spotify tokens itself, so API requests need no authentication header.
+    Every route is prefixed with the service (`spotify` or `tidal`). Only
+    services with a client id configured are enabled; others return 404.
+
+    Log in first by opening `/{service}/login` in a browser. The server keeps
+    the tokens itself, so API requests need no authentication header.
 servers:
   - url: http://127.0.0.1:8888
 
@@ -25,15 +28,21 @@ paths:
       operationId: getStatus
       responses:
         "200":
-          description: Login status and a list of endpoints
+          description: Enabled services, their login status, and a list of endpoints
           content:
             application/json:
               schema:
                 type: object
-                required: [loggedIn, endpoints]
+                required: [services, endpoints]
                 properties:
-                  loggedIn:
-                    type: boolean
+                  services:
+                    type: object
+                    description: Enabled services, keyed by name
+                    additionalProperties:
+                      type: object
+                      properties:
+                        loggedIn: { type: boolean }
+                        login: { type: string, example: /tidal/login }
                   endpoints:
                     type: object
                     additionalProperties:
@@ -41,24 +50,28 @@ paths:
                   docs:
                     type: string
 
-  /login:
+  /{service}/login:
+    parameters:
+      - $ref: "#/components/parameters/Service"
     get:
       tags: [Auth]
-      summary: Start Spotify login (open in a browser)
+      summary: Start login (open in a browser)
       operationId: login
       responses:
         "302":
-          description: Redirect to the Spotify authorization page
+          description: Redirect to the service's authorization page
           headers:
             Location:
               schema:
                 type: string
                 format: uri
 
-  /callback:
+  /{service}/callback:
+    parameters:
+      - $ref: "#/components/parameters/Service"
     get:
       tags: [Auth]
-      summary: OAuth redirect target (called by Spotify, not by you)
+      summary: OAuth redirect target (called by the service, not by you)
       operationId: oauthCallback
       parameters:
         - name: code
@@ -82,10 +95,12 @@ paths:
             text/plain:
               schema: { type: string }
 
-  /me:
+  /{service}/me:
+    parameters:
+      - $ref: "#/components/parameters/Service"
     get:
       tags: [User]
-      summary: Current Spotify user
+      summary: Current user
       operationId: getMe
       responses:
         "200":
@@ -99,14 +114,18 @@ paths:
         "502":
           $ref: "#/components/responses/SpotifyError"
 
-  /playlists:
+  /{service}/playlists:
+    parameters:
+      - $ref: "#/components/parameters/Service"
     get:
       tags: [Playlists]
       summary: List your playlists
       description: |
-        All playlists in your library, both owned and followed. Only playlists
-        with `mergeable: true` can be used as merge sources, because Spotify
-        only exposes the items of playlists you own or collaborate on.
+        Spotify: all playlists in your library, owned and followed. Only those
+        with `mergeable: true` can be merged, because Spotify only exposes the
+        items of playlists you own or collaborate on.
+
+        TIDAL: playlists you own or collaborate on.
       operationId: listPlaylists
       responses:
         "200":
@@ -122,7 +141,9 @@ paths:
         "502":
           $ref: "#/components/responses/SpotifyError"
 
-  /playlists/merge:
+  /{service}/playlists/merge:
+    parameters:
+      - $ref: "#/components/parameters/Service"
     post:
       tags: [Playlists]
       summary: Merge playlists without duplicates
@@ -130,7 +151,8 @@ paths:
         Creates a new playlist containing every item of the given playlists.
         Items that appear in several playlists, or more than once in one, are
         added only once, in the order they are first seen. Duplicates are
-        matched by Spotify URI. Local files are skipped.
+        matched by item id (Spotify URI, or TIDAL type + id). Items that can't
+        be re-added (Spotify local files) are skipped.
 
         All sources are read before anything is created, so a failure does
         not leave a half-built playlist behind.
@@ -165,7 +187,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "404":
-          description: A source playlist does not exist
+          description: A source playlist does not exist, or the service is not enabled
           content:
             application/json:
               schema:
@@ -174,6 +196,15 @@ paths:
           $ref: "#/components/responses/SpotifyError"
 
 components:
+  parameters:
+    Service:
+      name: service
+      in: path
+      required: true
+      schema:
+        type: string
+        enum: [spotify, tidal]
+
   schemas:
     Error:
       type: object
@@ -184,12 +215,12 @@ components:
 
     User:
       type: object
-      required: [id, display_name]
+      required: [id, displayName]
       properties:
         id:
           type: string
           example: wizzler
-        display_name:
+        displayName:
           type: [string, "null"]
           example: Wizzler
 
@@ -204,21 +235,22 @@ components:
           type: string
           example: Road trip
         owner:
-          type: string
-          description: Owner's display name, or their user id if they have none
+          type: [string, "null"]
+          description: Owner's display name or id, if known
         ownedByMe:
           type: boolean
         collaborative:
           type: boolean
         public:
           type: [boolean, "null"]
+          description: On TIDAL, false means UNLISTED or PRIVATE
         itemCount:
           type: [integer, "null"]
         mergeable:
           type: boolean
           description: True if the playlist can be used as a merge source
         url:
-          type: string
+          type: [string, "null"]
           format: uri
 
     MergeRequest:
@@ -242,10 +274,11 @@ components:
         public:
           type: boolean
           default: false
+          description: On TIDAL, false creates an UNLISTED playlist (reachable only via its link)
 
     MergeResult:
       type: object
-      required: [playlist, sources, totalItems, added, duplicatesSkipped, localFilesSkipped]
+      required: [playlist, sources, totalItems, added, duplicatesSkipped, itemsSkipped]
       properties:
         playlist:
           type: object
@@ -253,7 +286,7 @@ components:
           properties:
             id: { type: string }
             name: { type: string }
-            url: { type: string, format: uri }
+            url: { type: [string, "null"], format: uri }
         sources:
           type: array
           items:
@@ -270,9 +303,9 @@ components:
           description: Unique items added to the new playlist
         duplicatesSkipped:
           type: integer
-        localFilesSkipped:
+        itemsSkipped:
           type: integer
-          description: Local files can't be added through the API
+          description: Items that can't be re-added through the API, such as Spotify local files
 
   responses:
     NotLoggedIn:
@@ -282,9 +315,9 @@ components:
           schema:
             $ref: "#/components/schemas/Error"
           example:
-            error: Not logged in. Open http://127.0.0.1:8888/login in your browser.
+            error: Not logged in to TIDAL. Open http://127.0.0.1:8888/tidal/login in your browser.
     SpotifyError:
-      description: The Spotify API returned an unexpected error
+      description: The service's API returned an unexpected error
       content:
         application/json:
           schema:

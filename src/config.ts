@@ -1,26 +1,37 @@
-function required(name: string): string {
-  const value = process.env[name];
-  if (!value) {
-    throw new Error(`Missing env var ${name}. Copy .env.example to secrets/.env and fill it in.`);
-  }
-  return value;
+const host = process.env.HOST ?? "127.0.0.1";
+const port = Number(process.env.PORT ?? 8888);
+const baseUrl = `http://${host}:${port}`;
+
+export interface ProviderConfig {
+  clientId: string;
+  /** Must be registered exactly like this in the provider's developer dashboard. */
+  redirectUri: string;
+  loginUrl: string;
+  tokenFile: string;
 }
 
-const redirectUri = process.env.SPOTIFY_REDIRECT_URI ?? "http://127.0.0.1:8888/callback";
-const redirect = new URL(redirectUri);
+/** A provider is enabled only when its client id is set. */
+function provider(name: string, clientIdEnv: string): ProviderConfig | null {
+  const clientId = process.env[clientIdEnv];
+  if (!clientId) return null;
+  return {
+    clientId,
+    redirectUri: `${baseUrl}/${name}/callback`,
+    loginUrl: `${baseUrl}/${name}/login`,
+    tokenFile: `secrets/${name}-tokens.json`,
+  };
+}
 
 export const config = {
-  clientId: required("SPOTIFY_CLIENT_ID"),
-  redirectUri,
-  // The server listens on the same host/port as the redirect URI, so they can't drift apart.
-  hostname: redirect.hostname,
-  port: Number(redirect.port || 80),
-  tokenFile: process.env.TOKEN_FILE ?? "secrets/tokens.json",
+  host,
+  port,
+  baseUrl,
+  spotify: provider("spotify", "SPOTIFY_CLIENT_ID"),
+  tidal: provider("tidal", "TIDAL_CLIENT_ID"),
 };
 
-export const SCOPES = [
-  "playlist-read-private",
-  "playlist-read-collaborative",
-  "playlist-modify-private",
-  "playlist-modify-public",
-];
+if (!config.spotify && !config.tidal) {
+  throw new Error(
+    "Set SPOTIFY_CLIENT_ID and/or TIDAL_CLIENT_ID. Copy .env.example to secrets/.env and fill it in.",
+  );
+}
