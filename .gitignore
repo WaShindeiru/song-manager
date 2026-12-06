@@ -1,0 +1,3 @@
+node_modules/
+# Everything sensitive lives here: secrets/.env and secrets/tokens.json
+secrets/

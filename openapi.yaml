@@ -1,0 +1,291 @@
+openapi: 3.1.0
+info:
+  title: Spotify Merge API
+  version: 1.0.0
+  description: |
+    Local API for listing and merging your Spotify playlists.
+
+    Log in first by opening `/login` in a browser. The server keeps the
+    Spotify tokens itself, so API requests need no authentication header.
+servers:
+  - url: http://127.0.0.1:8888
+
+tags:
+  - name: Auth
+    description: Browser-only OAuth (PKCE) flow
+  - name: Meta
+  - name: User
+  - name: Playlists
+
+paths:
+  /:
+    get:
+      tags: [Meta]
+      summary: Server status
+      operationId: getStatus
+      responses:
+        "200":
+          description: Login status and a list of endpoints
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [loggedIn, endpoints]
+                properties:
+                  loggedIn:
+                    type: boolean
+                  endpoints:
+                    type: object
+                    additionalProperties:
+                      type: string
+                  docs:
+                    type: string
+
+  /login:
+    get:
+      tags: [Auth]
+      summary: Start Spotify login (open in a browser)
+      operationId: login
+      responses:
+        "302":
+          description: Redirect to the Spotify authorization page
+          headers:
+            Location:
+              schema:
+                type: string
+                format: uri
+
+  /callback:
+    get:
+      tags: [Auth]
+      summary: OAuth redirect target (called by Spotify, not by you)
+      operationId: oauthCallback
+      parameters:
+        - name: code
+          in: query
+          schema: { type: string }
+        - name: state
+          in: query
+          schema: { type: string }
+        - name: error
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Logged in
+          content:
+            text/plain:
+              schema: { type: string }
+        "400":
+          description: Login failed, or missing/unknown code or state
+          content:
+            text/plain:
+              schema: { type: string }
+
+  /me:
+    get:
+      tags: [User]
+      summary: Current Spotify user
+      operationId: getMe
+      responses:
+        "200":
+          description: The logged-in user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          $ref: "#/components/responses/NotLoggedIn"
+        "502":
+          $ref: "#/components/responses/SpotifyError"
+
+  /playlists:
+    get:
+      tags: [Playlists]
+      summary: List your playlists
+      description: |
+        All playlists in your library, both owned and followed. Only playlists
+        with `mergeable: true` can be used as merge sources, because Spotify
+        only exposes the items of playlists you own or collaborate on.
+      operationId: listPlaylists
+      responses:
+        "200":
+          description: Your playlists
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PlaylistSummary"
+        "401":
+          $ref: "#/components/responses/NotLoggedIn"
+        "502":
+          $ref: "#/components/responses/SpotifyError"
+
+  /playlists/merge:
+    post:
+      tags: [Playlists]
+      summary: Merge playlists without duplicates
+      description: |
+        Creates a new playlist containing every item of the given playlists.
+        Items that appear in several playlists, or more than once in one, are
+        added only once, in the order they are first seen. Duplicates are
+        matched by Spotify URI. Local files are skipped.
+
+        All sources are read before anything is created, so a failure does
+        not leave a half-built playlist behind.
+      operationId: mergePlaylists
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MergeRequest"
+      responses:
+        "201":
+          description: Playlist created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MergeResult"
+        "400":
+          description: Invalid request body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                error: '"playlistIds" must be a non-empty array of playlist ids'
+        "401":
+          $ref: "#/components/responses/NotLoggedIn"
+        "403":
+          description: A source playlist is not owned by or shared with you
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: A source playlist does not exist
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "502":
+          $ref: "#/components/responses/SpotifyError"
+
+components:
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+
+    User:
+      type: object
+      required: [id, display_name]
+      properties:
+        id:
+          type: string
+          example: wizzler
+        display_name:
+          type: [string, "null"]
+          example: Wizzler
+
+    PlaylistSummary:
+      type: object
+      required: [id, name, owner, ownedByMe, collaborative, public, itemCount, mergeable, url]
+      properties:
+        id:
+          type: string
+          example: 3cEYpjA9oz9GiPac4AsH4n
+        name:
+          type: string
+          example: Road trip
+        owner:
+          type: string
+          description: Owner's display name, or their user id if they have none
+        ownedByMe:
+          type: boolean
+        collaborative:
+          type: boolean
+        public:
+          type: [boolean, "null"]
+        itemCount:
+          type: [integer, "null"]
+        mergeable:
+          type: boolean
+          description: True if the playlist can be used as a merge source
+        url:
+          type: string
+          format: uri
+
+    MergeRequest:
+      type: object
+      required: [name, playlistIds]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          example: Merged mix
+        playlistIds:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            minLength: 1
+          example: [3cEYpjA9oz9GiPac4AsH4n, 1a2B3c4D5e6F7g8H9i0J1k]
+        description:
+          type: string
+          description: Defaults to "Merged from N playlists"
+        public:
+          type: boolean
+          default: false
+
+    MergeResult:
+      type: object
+      required: [playlist, sources, totalItems, added, duplicatesSkipped, localFilesSkipped]
+      properties:
+        playlist:
+          type: object
+          required: [id, name, url]
+          properties:
+            id: { type: string }
+            name: { type: string }
+            url: { type: string, format: uri }
+        sources:
+          type: array
+          items:
+            type: object
+            required: [id, itemCount]
+            properties:
+              id: { type: string }
+              itemCount: { type: integer }
+        totalItems:
+          type: integer
+          description: Items across all sources, duplicates included
+        added:
+          type: integer
+          description: Unique items added to the new playlist
+        duplicatesSkipped:
+          type: integer
+        localFilesSkipped:
+          type: integer
+          description: Local files can't be added through the API
+
+  responses:
+    NotLoggedIn:
+      description: Not logged in (open /login in a browser)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error: Not logged in. Open http://127.0.0.1:8888/login in your browser.
+    SpotifyError:
+      description: The Spotify API returned an unexpected error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
